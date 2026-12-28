@@ -60,11 +60,32 @@ async function listFiles(dir) {
 // shortcut: not a full HTML tokenizer (only <template> nesting is tracked); enough to keep inert text out of the link check.
 const HTML_TOKEN = /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^'">])*)>?/gi;
 const HTML_ATTR = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
-const INERT_ELEMENTS = new Set(['script', 'style', 'textarea', 'template', 'noscript', 'title', 'xmp']);
+const INERT_ELEMENTS = new Set(['script', 'style', 'textarea', 'template', 'noscript', 'title', 'xmp', 'plaintext']);
+// Decode numeric and commonly used named character references in attribute values, once, as in HTML.
+// This is not the complete named HTML entity table; unknown names stay as written.
+const ATTRIBUTE_ENTITIES = { amp: '&', AMP: '&', lt: '<', LT: '<', gt: '>', GT: '>', quot: '"', QUOT: '"',
+  apos: "'", nbsp: '\u00a0', sol: '/', colon: ':', num: '#', period: '.', quest: '?', equals: '=', percnt: '%' };
+const C1_DECODER = new TextDecoder('windows-1252');
+// URLs strip ASCII controls and spaces at their ends, not a decoded non-ASCII character.
+const trimUrl = (value) => value.replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '');
+function decodeAttribute(value) {
+  return value.replace(/&(?:#(?:[xX]([\da-fA-F]+)|(\d+));?|([a-zA-Z][a-zA-Z0-9]*);|((?:amp|AMP|lt|LT|gt|GT|quot|QUOT|nbsp))(?![a-zA-Z0-9=]))/g,
+    (reference, hex, decimal, named, legacy) => {
+      if (hex === undefined && decimal === undefined) {
+        const name = named ?? legacy;
+        return Object.hasOwn(ATTRIBUTE_ENTITIES, name) ? ATTRIBUTE_ENTITIES[name] : reference;
+      }
+      const code = hex !== undefined ? parseInt(hex, 16) : parseInt(decimal, 10);
+      if (!code || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return '\ufffd';
+      if (code >= 0x80 && code <= 0x9f) return C1_DECODER.decode(Uint8Array.of(code));
+      return String.fromCodePoint(code);
+    });
+}
 // Where the contents of an inert element end (the start of its closing tag, or the end of the page). A template can
 // nest, so its closing tag is the one matching its depth; tag-like text in comments and in the raw text of an
 // element inside it or in a quoted attribute doesn't count.
 function inertEnd(html, tag, from) {
+  if (tag === 'plaintext') return html.length; // even a closing </plaintext> is literal text
   const edge = tag === 'template'
     ? /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(\/?)([a-z][^\s/>]*)(?:"[^"]*"|'[^']*'|[^'">])*>?/gi
     : new RegExp(`</${tag}[\\s/>]`, 'ig');
@@ -86,7 +107,7 @@ function* htmlTags(html) {
     if (!m[1]) continue; // a comment
     const tag = m[1].toLowerCase();
     const attrs = {};
-    for (const a of m[2].matchAll(HTML_ATTR)) attrs[a[1].toLowerCase()] ??= (a[2] ?? a[3] ?? a[4] ?? '');
+    for (const a of m[2].matchAll(HTML_ATTR)) attrs[a[1].toLowerCase()] ??= decodeAttribute(a[2] ?? a[3] ?? a[4] ?? '');
     yield { tag, attrs };
     if (INERT_ELEMENTS.has(tag)) { // its contents are text up to the closing tag, or the end of the page
       HTML_TOKEN.lastIndex = inertEnd(html, tag, HTML_TOKEN.lastIndex);
@@ -343,10 +364,10 @@ function createSiteFiles({ cfg, limitsFor, sendMail, flag = createReports({ cfg,
       // a <base href> moves where the page's relative links point, as in the browser; it is no link itself
       const baseHref = tags.find((t) => t.tag === 'base' && t.attrs.href !== undefined)?.attrs.href;
       let base = new URL(`http://x/${file}`);
-      try { if (baseHref !== undefined) base = new URL(baseHref.trim(), base); } catch { /* invalid: the browser ignores it too */ }
+      try { if (baseHref !== undefined) base = new URL(trimUrl(baseHref), base); } catch { /* invalid: the browser ignores it too */ }
       const links = tags.filter((t) => t.tag !== 'base').flatMap((t) => Object.entries(t.attrs).filter(([name]) => name === 'href' || name === 'src').map(([, value]) => value));
       for (const value of links) {
-        const link = value.trim();
+        const link = trimUrl(value);
         // other sites, mail and script links, in-page anchors and the /_hw/ widgets are not files to check
         if (!link || link.startsWith('#') || link.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(link) || link.includes('{')) continue;
         let p = null;

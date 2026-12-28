@@ -329,3 +329,25 @@ test('brokenLinks: a commented-out <base> changes nothing, and an unterminated c
   const broken = (await files.brokenLinks(site)).map((b) => `${b.file} ${b.link}`).sort();
   assert.deepEqual(broken, ['a.html cat.png', 'b.html missing.html', 'c.html missing2.html', 'd.html missing3.html', 'd.html missing4.html']);
 });
+
+test('brokenLinks resolves character references in attributes, including the base URL', async () => {
+  const site = await newSite();
+  files.write(site, 'page.html', '<p>page</p>');
+  files.write(site, 'cat.png', 'png');
+  files.write(site, 'pics/cat.png', 'png');
+  files.write(site, 'index.html', `<a href="&#112;age.html">ok</a> <a href=&#x70;age.html>ok</a>
+<img src="&#x63;at.png"> <a href="&#112age.html">ok</a>
+<a href="&sol;page.html">ok</a> <a href="page.html?x=1&amp;y=2">ok</a>
+<a href="&#35;top">anchor</a> <a href="https&colon;&sol;&sol;example.com/not-local">out</a>
+<a href="&#103;one.html">missing</a> <a href="gone&amp;amp;.html">missing</a>
+<a href="&nbsp;page.html">missing</a> <a href="&#0;page.html">missing</a>`);
+  files.write(site, 'relative.html', '<base href="&#47;pics/"><img src="&#99;at.png"><img src="missing.png">');
+  assert.deepEqual((await files.brokenLinks(site)).map((b) => b.link).sort(), ['gone&amp;.html', 'gone.html', 'missing.png', '\u00a0page.html', '\ufffdpage.html']);
+});
+
+test('brokenLinks skips everything after plaintext, even a closing-tag-looking string', async () => {
+  const site = await newSite();
+  files.write(site, 'index.html', '<img src="outside.png"><PLAINTEXT><img src="in.png"></plaintext><img src="still-in.png">');
+  files.write(site, 'template.html', '<template><plaintext></template><img src="also-in.png">');
+  assert.deepEqual((await files.brokenLinks(site)).map((b) => b.link), ['outside.png']);
+});
