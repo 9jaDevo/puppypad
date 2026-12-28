@@ -351,3 +351,25 @@ test('brokenLinks skips everything after plaintext, even a closing-tag-looking s
   files.write(site, 'template.html', '<template><plaintext></template><img src="also-in.png">');
   assert.deepEqual((await files.brokenLinks(site)).map((b) => b.link), ['outside.png']);
 });
+
+test('brokenLinks does not mistake foreign plaintext elements for HTML plaintext', async () => {
+  const site = await newSite();
+  files.write(site, 'svg.html', '<svg><g><plaintext /></g></svg><img src="svg-missing.png">');
+  files.write(site, 'math.html', '<math><plaintext></plaintext></math><img src="math-missing.png">');
+  files.write(site, 'integration.html', '<svg><foreignObject><plaintext><img src="inert.png"></foreignObject></svg><img src="still-inert.png">');
+  files.write(site, 'html.html', '<plaintext/><img src="also-inert.png">');
+  files.write(site, 'math-integration.html', '<math><mtext><plaintext><img src="math-inert.png"></mtext></math><img src="still-inert.png">');
+  files.write(site, 'svg-empty.html', '<svg/><plaintext><img src="after-empty-svg.png">');
+  files.write(site, 'svg-attribute.html', '<svg data-x=path/><plaintext></plaintext></svg><img src="attribute-missing.png">');
+  files.write(site, 'template-foreign.html', '<template><svg><plaintext /></svg></template><img src="template-missing.png">');
+  files.write(site, 'breakout.html', '<svg><p><plaintext><img src="breakout-inert.png">');
+  files.write(site, 'cdata.html', '<svg><script><![CDATA[<img src="literal.png"><plaintext>]]></script></svg><img src="cdata-missing.png">');
+  assert.deepEqual((await files.brokenLinks(site)).map((b) => b.link).sort(), ['attribute-missing.png', 'cdata-missing.png', 'math-missing.png', 'svg-missing.png', 'template-missing.png']);
+});
+
+test('brokenLinks decodes common named URL punctuation', async () => {
+  const site = await newSite();
+  files.write(site, 'my_page.html', '<p>page</p>');
+  files.write(site, 'index.html', '<a href="my&lowbar;page.html">ok</a><a href="missing&lowbar;page.html">missing</a><a href="my&amp;lowbar;page.html">missing</a>');
+  assert.deepEqual((await files.brokenLinks(site)).map((b) => b.link).sort(), ['missing_page.html', 'my&lowbar;page.html']);
+});
