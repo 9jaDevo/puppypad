@@ -226,6 +226,7 @@ function createDomains({ cfg, logins, sendMail, net }) {
 
   // the hourly run: lapses, expiries, pending and verified claims, the day's re-checks, then abandonments
   let running = false; // a run still going when the next hour comes means that one is skipped
+  let recheckAfter = 0; // resume beyond the last deferred claim if the previous run hit its limit
   async function housekeeping(t = Date.now()) {
     if (running) return;
     running = true;
@@ -267,14 +268,19 @@ function createDomains({ cfg, logins, sendMail, net }) {
     // a day after its last check a claim is due; each run takes the longest-waiting 1/24th, so checks spread over the hours.
     // At least 10, so the outage guard below has enough to go on
     const checked = db.prepare(`SELECT COUNT(*) n FROM custom_domains WHERE state IN ${inList(RECHECKED)}`).get().n;
-    const due = db.prepare(`SELECT * FROM custom_domains WHERE state IN ${inList(RECHECKED)} AND checked_at <= ? ORDER BY checked_at`).all(t - 23 * HOUR);
+    const due = db.prepare(`SELECT * FROM custom_domains WHERE state IN ${inList(RECHECKED)} AND checked_at <= ? ORDER BY checked_at, id`).all(t - 23 * HOUR);
     const batch = Math.max(10, Math.ceil(checked / 24));
     const results = [];
-    // a deferred claim isn't judged and stays due, so it doesn't use up a place: later claims still get their turn
-    for (const c of due) {
-      if (results.length >= batch) break;
+    // Allow extra attempts for deferred claims without letting an outage hold up the rest of housekeeping.
+    // Resume after a capped run so the same oldest deferred claims cannot starve later ones.
+    const start = due.findIndex((c) => c.id === recheckAfter) + 1;
+    recheckAfter = 0;
+    let deferred = 0;
+    for (let i = 0; i < due.length && results.length < batch; i++) {
+      const c = due[(start + i) % due.length];
       const r = await recheck(c, mine);
       if (!r.deferred) results.push(r);
+      else if (++deferred >= 2 * batch) { recheckAfter = c.id; break; }
     }
     const https = results.filter((r) => r.httpsFailed !== undefined);
     // every HTTPS request failing at once is us (Caddy down, or Let's Encrypt), not the members
